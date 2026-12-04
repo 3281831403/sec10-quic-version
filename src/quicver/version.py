@@ -45,7 +45,7 @@ def version_policy(profile=DEFAULT_PROFILE):
     """Return the caps that a transcript inspected under this profile obeys."""
     if profile not in PROFILES:
         raise ValueError(ERROR)
-    entry = PROFILES[DEFAULT_PROFILE]
+    entry = PROFILES[profile]
     return {
         "profile": profile,
         "max_versions": entry["max_versions"],
@@ -79,7 +79,7 @@ def _take(text, at, count):
 def _parse_vn(raw):
     first, at = _take(raw, 0, 1)
     head = int(first, 16)
-    if head & VN_BYTE == 0:
+    if head != VN_BYTE:
         raise ValueError(ERROR)
     version, at = _take(raw, at, 4)
     if int(version, 16) != VN_VERSION:
@@ -106,7 +106,7 @@ def _parse_vn(raw):
 def _parse_initial(raw):
     first, at = _take(raw, 0, 1)
     head = int(first, 16)
-    if head & 0x40 == 0 or head & 0x30:
+    if head & 0x40 == 0 or head & 0x3C:
         raise ValueError(ERROR)
     version, at = _take(raw, at, 4)
     value = int(version, 16)
@@ -165,28 +165,30 @@ def parse_transcript(document):
 def _filter_versions(versions, profile):
     caps = version_policy(profile)
     kept = [int(value) for value in versions]
-    if not kept:
-        raise ValueError(ERROR)
     unique = []
     for value in kept:
         if value not in unique:
             unique.append(value)
-    return unique
+    if not caps["grease"]:
+        unique = [value for value in unique if not is_grease(value)]
+    if not unique:
+        raise ValueError(ERROR)
+    return sorted(unique)
 
 
 def _canonical_packet(packet, profile):
     if packet["kind"] == "vn":
         return {
             "kind": "vn",
-            "dcid": str(packet["dcid"]),
-            "scid": str(packet["scid"]),
+            "dcid": str(packet["dcid"]).lower(),
+            "scid": str(packet["scid"]).lower(),
             "versions": _filter_versions(packet["versions"], profile),
         }
     return {
         "kind": "initial",
         "version": int(packet["version"]),
-        "dcid": str(packet["dcid"]),
-        "scid": str(packet["scid"]),
+        "dcid": str(packet["dcid"]).lower(),
+        "scid": str(packet["scid"]).lower(),
         "token": str(packet["token"]).lower(),
     }
 
@@ -240,7 +242,7 @@ def _compat(version, candidates):
     if not group:
         return None
     for candidate in candidates:
-        if COMPAT.get(int(candidate)) == int(version):
+        if COMPAT.get(int(candidate)) == group:
             return int(candidate)
     return None
 
@@ -369,10 +371,14 @@ def inspect_transcript(document, profile=DEFAULT_PROFILE):
         return result
     result["stage"] = "policy"
     attempted.append("policy")
-    if len(record["vn"]["versions"]) > 32:
+    if len(record["vn"]["versions"]) > caps["max_versions"]:
         result.update(reason="too_many_versions", stages=list(attempted))
         return result
-    if len(record["initial"]["dcid"]) // 2 > caps["max_cid"]:
+    cid_oversized = (
+        len(record["initial"]["dcid"]) // 2 > caps["max_cid"]
+        or len(record["initial"]["scid"]) // 2 > caps["max_cid"]
+    )
+    if cid_oversized:
         result.update(reason="oversized_connection_id", stages=list(attempted))
         return result
     result["stage"] = "settle"
